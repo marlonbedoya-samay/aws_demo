@@ -1,0 +1,19 @@
+#-------------------------------------------------------------------------------
+# Include here any files and subfolders you placed inside "aws_demo"
+# that shouldn't be included in the docker container when deployed.
+#-------------------------------------------------------------------------------
+
+# Ignoring cache
+__pycache__
+.pytest_cache
+# Ignoring tests folder
+tests
+#
+.gitignore
+
+# Propios de aws_demo (no vienen de model-fvc-sad):
+# entorno local usado para generar la fixture de la Fase 0, no corre
+# dentro del contenedor.
+.venv
+# documentacion de las fases, no es codigo del step.
+specs
