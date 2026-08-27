@@ -73,28 +73,41 @@ def run(bin_path):
     prediction = int(lh.model.predict(X)[0])
     probabilities = lh.model.predict_proba(X)[0].tolist()
 
+    n_cut = int(30 * fs)  # nsamples global para corte de resting y fvc segments
+
     high_cutoff = 2.4 if fs < 10 else 3.0
-    z_perpendicular = lh.acc_perpendicular_projection(acc, fs, high_cutoff=high_cutoff)
-    p1, p2, _, quality_info = lh.get_fvc_segment_from_acc(acc, fs=fs, expand_secs=None, high_cutoff=high_cutoff, plot=False)
+    z_perpendicular = lh.acc_perpendicular_projection(acc, fs, low_cutoff=0.08, high_cutoff=high_cutoff)
+    z_resting_segment = z_perpendicular[:n_cut]
+
+    resting_quality = lh.review_resting_quality_light(z_resting_segment, fs)
+    resting_quality = lh.add_quality_description_resting(resting_quality)
+    print(resting_quality)
+
+    p1, p2, _, quality_info = lh.get_fvc_segment_from_acc(acc, fs=fs, expand_secs=None, high_cutoff=high_cutoff, search_start_sec=n_cut // fs, plot=False)
     is_optimal, stats, _min_entropy_axis = quality_info
-    quality_score = round(stats["confidence_percentage"] / 100, 2)
-    quality_assessment = lh._quality_assessment(quality_score)
+    fvc_score = round(stats["confidence_percentage"] / 100, 2)
+    fvc_assessment = lh._quality_assessment(fvc_score)
+    fvc_details = lh.QUALITY_ASSESSMENT_DETAILS[fvc_assessment]
+
+    combined_score = round(min(resting_quality["score"], fvc_score), 2)
+    combined_assessment, combined_details = lh._combine_quality(
+        resting_quality["level"], resting_quality["description"], fvc_assessment, fvc_details
+    )
     quality = {
-        "score": quality_score,
-        "assessment": quality_assessment,
-        "details": lh.QUALITY_ASSESSMENT_DETAILS[quality_assessment],
+        "score": combined_score,
+        "assessment": combined_assessment,
+        "details": combined_details,
         "is_optimal": bool(is_optimal),
     }
     # Corte a 30s (to-integrate/main.py L65-66, unificado con la ventana de
     # busqueda del autosegmentador -- ver search_start_sec en
     # get_fvc_segment_from_acc, Fase 17 Grupo 1) — mismo fix que
     # lambda_handler.py: acc se alinea con internal_mic primero (acc[1:]),
-    # y el corte de 30s se aplica a ambos por igual, para que no queden
-    # desfasados en 1 muestra.
-    n_30s = int(30 * fs)
+    # y el corte de 30s (n_cut) se aplica a ambos por igual, para que no
+    # queden desfasados en 1 muestra.
     acc_aligned = acc[1:, :]
-    breath_phase_result = lh.breath_phase_report(acc_aligned[:n_30s, :], internal_mic[:n_30s, :], fs)
-    experimental_features_result = lh.experimental_features(acc_aligned[:n_30s, :], internal_mic[:n_30s, :], fs)
+    breath_phase_result = lh.breath_phase_report(acc_aligned[:n_cut, :], internal_mic[:n_cut, :], fs)
+    experimental_features_result = lh.experimental_features(acc_aligned[:n_cut, :], internal_mic[:n_cut, :], fs)
 
     fvc_result = {
         "fvc_prediction": prediction,

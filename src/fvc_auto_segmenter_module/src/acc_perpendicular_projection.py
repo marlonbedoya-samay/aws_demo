@@ -7,11 +7,12 @@ from .projections import apply_optimum_projection
 from .exponential_fades import exponential_fade_in, exponential_fade_out
 from .synced_moving_functions import synced_moving_dynamic_range, synced_moving_variance
 from .apply_savgol_smooth import apply_savgol_smooth
+from .spectral_entropy import spectral_entropy
 
 def acc_perpendicular_projection(
     normalized_acc, 
     fs, 
-    low_cutoff=0.01, 
+    low_cutoff=0.08, 
     high_cutoff=3.0, 
     fade_duration=5.0,
     savgol_win=11,
@@ -48,11 +49,6 @@ def acc_perpendicular_projection(
             z_pure (ndarray): Projected acc signal.
             quality_info (list): [is_optimal, stats, min_entropy_axis].
     """
-
-    if fs < 10:
-        high_cutoff = 2.4
-    else:
-        high_cutoff = 3.0
     
     # 1. Band-pass filtering to isolate dynamic breathing component
     acc_filtered = apply_sos_filter(normalized_acc, fs=fs, btype='high', cutoff=low_cutoff)
@@ -61,13 +57,15 @@ def acc_perpendicular_projection(
     # 2. Gravity estimation (DC component)
     g_est = normalized_acc - acc_filtered
 
-    # 3. Quality Review & Axis Selection
-    is_optimal, stats, min_entropy_axis = review_measurement_quality(
-        normalized_acc, fs, verbose=verbose
-    )
+    # 3. Axis Selection (lowest spectral entropy)
+    entropies = [
+        spectral_entropy(normalized_acc[:, i], fs, method='welch')
+        for i in range(normalized_acc.shape[1])
+    ]
+    min_entropy_axis = np.argmin(entropies)
 
-    if not is_optimal and verbose:
-        print("Measurement rejected. Quality metrics below threshold.")
+    if verbose:
+        print(f"Spectral Entropy -> X: {entropies[0]:.3f} | Y: {entropies[1]:.3f} | Z: {entropies[2]:.3f}")
 
     # 4. Stabilized Projection
     # Project onto the axis with the cleanest signal (lowest spectral entropy)

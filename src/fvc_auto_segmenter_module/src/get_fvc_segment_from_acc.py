@@ -18,7 +18,7 @@ class FVCSegmentTooShortError(Exception):
 def get_fvc_segment_from_acc(
     normalized_acc, 
     fs, 
-    low_cutoff=0.01, 
+    low_cutoff=0.08, 
     high_cutoff=3.0, 
     fade_duration=5.0,
     savgol_win=11,
