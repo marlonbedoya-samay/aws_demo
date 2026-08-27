@@ -18,6 +18,7 @@ from src.fvc_auto_segmenter_module.src.get_fvc_segment_from_acc import get_fvc_s
 from src.fvc_auto_segmenter_module.src.review_measurement_quality import MangoConsensusNotFoundError
 from src.fvc_auto_segmenter_module.src.acc_perpendicular_projection import acc_perpendicular_projection
 from src.breath_phase_app.breath_phase_report import breath_phase_report, experimental_features
+from src.quality.review_resting_quality_light import review_resting_quality_light, add_quality_description_resting
 
 logging.getLogger().setLevel(logging.INFO)
 
@@ -47,6 +48,32 @@ def _quality_assessment(score):
     if score < QUALITY_SCORE_HIGH_MIN:
         return "medium"
     return "high"
+
+
+# resting y fvc clasifican high/medium/low con umbrales propios y distintos
+# (resting: 0.6/0.8 en add_quality_description_resting; fvc: 0.40/0.70 arriba).
+# El assessment combinado se deriva del nivel mas debil de los dos -- no de
+# _quality_assessment(score_combinado) -- para que nunca quede un assessment
+# "high" con un detail que describe un problema medium/low (banda 0.70-0.80
+# donde los dos umbrales no coinciden).
+QUALITY_LEVEL_RANK = {"low": 0, "medium": 1, "high": 2}
+RESTING_LABEL = "normal_respiration"
+FVC_LABEL = "forced_exhalation"
+
+
+def _combine_quality(resting_level, resting_detail, fvc_assessment, fvc_detail):
+    combined_assessment = min((resting_level, fvc_assessment), key=QUALITY_LEVEL_RANK.get)
+
+    if resting_level == "high" and fvc_assessment == "high":
+        combined_details = QUALITY_ASSESSMENT_DETAILS["high"]
+    elif resting_level == "high":
+        combined_details = f"{FVC_LABEL}: {fvc_detail}"
+    elif fvc_assessment == "high":
+        combined_details = f"{RESTING_LABEL}: {resting_detail}"
+    else:
+        combined_details = f"{RESTING_LABEL}: {resting_detail} {FVC_LABEL}: {fvc_detail}"
+
+    return combined_assessment, combined_details
 
 
 # ── JSON serialization (numpy-safe, needed by breath_phase_report /
@@ -241,17 +268,31 @@ def handler(event, context):
     quality = None
     try:
         logging.info(f"[FVC] Computing breath phase / experimental features")
-        high_cutoff = 2.4 if fs < 10 else 3.0
 
-        z_perpendicular = acc_perpendicular_projection(acc, fs, high_cutoff=high_cutoff)
-        p1, p2, _, quality_info = get_fvc_segment_from_acc(acc, fs=fs, expand_secs=None, high_cutoff=high_cutoff, plot=False)
+        n_cut = int(30 * fs) # nsamples global para corte de resting y fvc segments
+
+        high_cutoff = 2.4 if fs < 10 else 3.0
+        z_perpendicular = acc_perpendicular_projection(acc, fs, low_cutoff=0.08, high_cutoff=high_cutoff)
+        z_resting_segment = z_perpendicular[:n_cut]
+
+        result_review = review_resting_quality_light(z_resting_segment, fs)
+        result_review = add_quality_description_resting(result_review)
+        print(result_review)
+
+        p1, p2, _, quality_info = get_fvc_segment_from_acc(acc, fs=fs, expand_secs=None, high_cutoff=high_cutoff, search_start_sec=n_cut//fs, plot=False)
         is_optimal, stats, _min_entropy_axis = quality_info
-        score = round(stats["confidence_percentage"] / 100, 2)
-        assessment = _quality_assessment(score)
+        fvc_score = round(stats["confidence_percentage"] / 100, 2)
+        fvc_assessment = _quality_assessment(fvc_score)
+        fvc_details = QUALITY_ASSESSMENT_DETAILS[fvc_assessment]
+
+        combined_score = round(min(result_review["score"], fvc_score), 2)
+        combined_assessment, combined_details = _combine_quality(
+            result_review["level"], result_review["description"], fvc_assessment, fvc_details
+        )
         quality = {
-            "score": score,
-            "assessment": assessment,
-            "details": QUALITY_ASSESSMENT_DETAILS[assessment],
+            "score": combined_score,
+            "assessment": combined_assessment,
+            "details": combined_details,
             "is_optimal": bool(is_optimal),
         }
 
@@ -266,10 +307,9 @@ def handler(event, context):
         # longitud que internal_mic) y LUEGO se aplica el corte de 30s a
         # ambos por igual, para que queden del mismo tamaño con cualquier
         # valor de corte.
-        n_30s = int(30 * fs)
         acc_aligned = acc[1:, :]
-        breath_phase_result = breath_phase_report(acc_aligned[:n_30s, :], internal_mic[:n_30s, :], fs)
-        experimental_features_result = experimental_features(acc_aligned[:n_30s, :], internal_mic[:n_30s, :], fs)
+        breath_phase_result = breath_phase_report(acc_aligned[:n_cut, :], internal_mic[:n_cut, :], fs)
+        experimental_features_result = experimental_features(acc_aligned[:n_cut, :], internal_mic[:n_cut, :], fs)
 
         respiratory_movement = z_perpendicular
         exhalation_segment_seconds = [p1 / fs, p2 / fs]
